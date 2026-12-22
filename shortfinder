@@ -1,0 +1,79 @@
+name: Test 3 Clips
+
+on:
+  workflow_dispatch:
+
+jobs:
+  shorts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg and gdown
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          pip install gdown
+
+      - name: Download from Drive
+        run: |
+          gdown "https://drive.google.com/uc?id=1qfIq73NRiC85mgWWbgRJI7oWDyKRPXij" -O input.mp4
+          file input.mp4
+          ls -lh input.mp4
+
+      - name: Make 3 clips
+        run: |
+          START_SEC=0
+          CLIP=180
+          SPEED=1.5
+          COUNT=3
+          echo "Making $COUNT clips from start"
+
+          for i in $(seq 1 $COUNT); do
+            S=$(( START_SEC + (i-1)*CLIP ))
+            echo "=== PART $i from $S sec ==="
+            ffmpeg -y -ss $S -i input.mp4 -t $CLIP \
+              -vf "crop=ih*9/16:ih,scale=1080:1920,eq=brightness=0.10:contrast=1.10,unsharp=5:5:0.8:5:5:0.0,setpts=PTS/${SPEED},drawtext=text='PART ${i}':fontcolor=yellow:fontsize=72:x=(w-text_w)/2:y=40:borderw=4:bordercolor=red:box=1:boxcolor=black@0.6:boxborderw=20" \
+              -af "atempo=${SPEED}" \
+              -c:v libx264 -preset veryfast -crf 28 -c:a aac -b:a 96k \
+              "PART${i}.mp4"
+            ls -lh "PART${i}.mp4"
+          done
+
+      - name: Upload artifact (backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-3-clips
+          path: PART*.mp4
+          retention-days: 7
+
+      - name: GitHub Release (separate download links)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: test-clips-${{ github.run_number }}
+          name: Test Clips Run ${{ github.run_number }}
+          files: PART*.mp4
+          generate_release_notes: true
+
+      - name: Send each clip to Telegram
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT }}
+        run: |
+          for f in PART*.mp4; do
+            SIZE=$(stat -c%s "$f")
+            if [ "$SIZE" -lt 50000000 ]; then
+              echo "Sending $f ($SIZE bytes)"
+              curl -s -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendVideo" \
+                -F chat_id="${TG_CHAT}" \
+                -F video=@"$f" \
+                -F caption="$f" \
+                -F supports_streaming=true
+              sleep 3
+            else
+              echo "SKIP $f — too big for Telegram ($SIZE bytes)"
+            fi
+          done
